@@ -473,3 +473,18 @@ footer a { color: inherit; }
 .photo-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linejoin: round; }
 #photo-result:empty { display: none; }
 #photo-result { margin-top: 16px; }
+
+/* Allergenzeile, Ampel und weitere Nährwerte */
+.allergens { border-radius: 0; }
+.allergens li:first-child > .static::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; border-top: .5px solid var(--sep); }
+.allergens .v b { color: var(--label); font-weight: 600; }
+.kv .v small { color: var(--label-2); opacity: .85; font-size: 13px; }
+.prose b { font-weight: 600; }
+.light { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; background: var(--fill); }
+.l-low { background: #34c759; } .l-mid { background: #ff9f0a; } .l-high { background: #ff3b30; }
+.more { position: relative; border-top: .5px solid var(--sep); }
+.more > summary { list-style: none; cursor: pointer; }
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary .chev { transition: transform .25s var(--ease); }
+.disclosure[open] > .more:not([open]) > summary .chev { transform: none; }
+.more[open] > summary .chev { transform: rotate(90deg); }

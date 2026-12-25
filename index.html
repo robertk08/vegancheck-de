@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-180.png">
-<link rel="preconnect" href="https://world.openfoodfacts.org" crossorigin>
+<link rel="dns-prefetch" href="https://world.openfoodfacts.org">
 <link rel="preconnect" href="https://images.openfoodfacts.org">
 <meta property="og:title" content="VeganCheck – Barcode scannen, vegan oder nicht">
 <meta property="og:description" content="Barcode scannen und sofort sehen: vegan, vegetarisch oder keins von beidem.">
@@ -110,8 +110,11 @@
 
 <div id="toast" class="toast" role="status" hidden></div>
 
+<script src="namen.js"></script>
 <script src="rules.js"></script>
 <script src="verdict.js"></script>
+<script src="db.js"></script>
+<script src="details.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -39,6 +39,8 @@ const VERDICTS = {
    lautet das Ergebnis „Wahrscheinlich vegan“ statt „Unklar“. */
 const MOSTLY_PLANT = /aroma|aromen|flavou?r|lecithin|e ?322|emulgator|emulsifier|mono- und diglyceride|mono- and diglycerides|e ?471|zucker|sugar|wein|wine|essig|vinegar|vitamin|glycerin|e ?422|stearinsäure|stearic|e ?570|farbstoff|colou?r|säuerungsmittel|acidity|trennmittel|überzugsmittel|glazing/i;
 
+const TRACE_WORDS = /bevatten|enthalten|contain|contenir|contenere|contener|spuren|traces|tracce|trazas|sporen|zawiera|obsahovat/i;
+
 /* Kategorien als Rückfall, wenn es keine Zutatenliste gibt. */
 const CAT_NO = /^en:(meats?|.*-meats?|sausages|hams|poultry|fishes|seafood|.*-fish|fish-.*|gelatin|charcuterie|.*-sausages|bacon|.*-broths-of-meat)$/;
 const CAT_VEG = /^en:(dairies|milks?|cheeses|.*-cheeses|yogurts|butters|creams|eggs|honeys|.*-honeys|dairy-desserts|milk-chocolates|ice-creams)$/;
@@ -127,10 +129,13 @@ function assess(product) {
   const veganLabel = has(labels, 'en:vegan');
   const vegetarianLabel = has(labels, 'en:vegetarian') || has(labels, 'en:european-vegetarian-union');
 
-  const veganTag = has(tags, 'en:vegan') ? 'yes'
+  // „… melk, eieren bevatten“: Open Food Facts liest fremdsprachige Spurenhinweise mitunter als Zutat.
+  const offNo = has(tags, 'en:non-vegan') ? ingredientsWith(product, 'vegan', 'no') : [];
+  const onlyTraces = offNo.some((n) => TRACE_WORDS.test(n)) && RULES.hasIngredients(ingredientsText(product));
+  const veganTag = onlyTraces ? 'unknown' : has(tags, 'en:vegan') ? 'yes'
     : has(tags, 'en:non-vegan') ? 'no'
     : has(tags, 'en:maybe-vegan') ? 'maybe' : 'unknown';
-  const vegetarianTag = has(tags, 'en:vegetarian') ? 'yes'
+  const vegetarianTag = onlyTraces ? 'unknown' : has(tags, 'en:vegetarian') ? 'yes'
     : has(tags, 'en:non-vegetarian') ? 'no'
     : has(tags, 'en:maybe-vegetarian') ? 'maybe' : 'unknown';
 
@@ -163,7 +168,7 @@ function assess(product) {
       if (bad.length) reasons.push('Nicht vegan wegen: ' + bad.join(', ') + '.');
       if (maybeMeat.length && !mostlyVeg) reasons.push('Unklar, ob vegetarisch: ' + maybeMeat.join(', ') + '.');
     }
-  } else if (veganTag === 'unknown' && vegetarianTag !== 'no' && ingredientsText(product)) {
+  } else if (veganTag === 'unknown' && vegetarianTag !== 'no' && RULES.hasIngredients(ingredientsText(product))) {
     // Open Food Facts hat nicht analysiert – Zutatentext selbst prüfen.
     const local = RULES.analyze(ingredientsText(product));
     verdict = VERDICTS[local.level];
@@ -178,11 +183,15 @@ function assess(product) {
       reasons.push('Wein und Sekt werden oft mit Gelatine, Kasein oder Eiweiß geklärt – das steht nicht auf dem Etikett.');
       return { verdict, reasons, veganLabel };
     }
+    // Fremde Sprache, Lesefehler oder nur ein Bruchstück: „nichts Tierisches gefunden“ beweist dann nichts.
+    if ((verdict.key === 'vegan' || verdict.key === 'likely') && local.read < 0.75) {
+      verdict = local.read < 0.45 ? Object.assign({}, VERDICTS.unknown, { sub: 'Zutatentext kaum lesbar' }) : VERDICTS.likely;
+    }
     const names = (lvl) => local.hits.filter((h) => h.level === lvl).map((h) => h.text).slice(0, 8);
-    if (local.level === 'vegan') reasons.push('Keine tierischen Zutaten im Zutatentext gefunden.');
+    if (local.level === 'vegan' && verdict.key !== 'unknown') reasons.push('Keine tierischen Zutaten im Zutatentext gefunden.');
     if (names('no').length) reasons.push('Nicht vegetarisch wegen: ' + names('no').join(', ') + '.');
     if (names('veg').length) reasons.push('Nicht vegan wegen: ' + names('veg').join(', ') + '.');
-    if (names('maybe').length) reasons.push('Nicht eindeutig: ' + names('maybe').join(', ') + '.');
+    if (local.level === 'unknown' && names('maybe').length) reasons.push('Nicht eindeutig: ' + names('maybe').join(', ') + '.');
     reasons.push(product._ocr && !product.ingredients_text ? 'Aus dem Foto der Zutatenliste gelesen.' : 'Eigene Auswertung des Zutatentexts.');
   } else {
     // vegan 'maybe' oder gar keine Analyse
@@ -228,6 +237,28 @@ function assess(product) {
     verdict = Object.assign({}, VERDICTS[sim.key === 'vegan' ? 'likely' : sim.key], { sub: 'Laut ähnlichen Produkten' });
     reasons.unshift(`${sim.count} von ${sim.total} gleichnamigen Produkten sind ${sim.key === 'vegan' ? 'vegan' : VERDICTS[sim.key].title.toLowerCase()}.`);
   }
+  // Gegenprobe: Allergene lügen nicht. Steht Milch, Ei oder Fisch als Zutat da, ist „vegan“ falsch.
+  if (!veganLabel && (verdict.key === 'vegan' || verdict.key === 'likely')) {
+    const { contains, traces } = allergenInfo(product);
+    const animal = contains.filter((id) => ANIMAL_ALLERGENS.includes(id));
+    const strict = categoryHint(product);
+    const inText = animal.filter((id) => RULES.allergens(ingredientsText(product)).contains.includes(id));
+    const names = (ids) => ids.map((id) => ALLERGEN_INFO[id].name).join(', ');
+    if (inText.length && veganTag !== 'yes') {
+      verdict = VERDICTS[inText.some((id) => id !== 'milch' && id !== 'ei') ? 'no' : 'vegetarian'];
+      reasons.length = 0;
+      reasons.push(`Enthält ${names(inText)}.`);
+    } else if (animal.length && !traces.some((id) => animal.includes(id))) {
+      verdict = Object.assign({}, VERDICTS.unknown, { sub: 'Angaben widersprechen sich' });
+      reasons.length = 0;
+      reasons.push(`Als Allergen ist ${names(animal)} angegeben, in der Zutatenliste steht es nicht.`);
+    } else if (veganTag !== 'yes' && (strict === 'no' || strict === 'vegetarian') && !vegetarianLabel
+      && !/vegan|pflanzlich|veggie|tofu|soja|seitan|weizeneiwei|erbsen|lupine|jackfr|hafer|mandel|kokos|reisdrink/i.test(productTitle(product) + ' ' + ingredientsText(product))) {
+      verdict = Object.assign({}, VERDICTS.unknown, { sub: 'Angaben widersprechen sich' });
+      reasons.length = 0;
+      reasons.push('Die Zutatenliste nennt nichts Tierisches, die Produktkategorie spricht aber dafür.');
+    }
+  }
   return { verdict, reasons, veganLabel };
 }
 
@@ -249,4 +280,42 @@ function quickVerdict(p) {
   if (t.includes('en:non-vegan') && (t.includes('en:vegetarian') || l.includes('en:vegetarian'))) return 'vegetarian';
   if (t.includes('en:maybe-vegan') && t.includes('en:vegetarian')) return 'likely';
   return 'unknown';
+}
+
+/* ============================================================== Allergene */
+
+const ALLERGEN_TAGS = {
+  'en:milk': 'milch', 'en:eggs': 'ei', 'en:gluten': 'gluten', 'en:nuts': 'nuesse', 'en:peanuts': 'erdnuss',
+  'en:soybeans': 'soja', 'en:fish': 'fisch', 'en:crustaceans': 'krebstiere', 'en:molluscs': 'weichtiere',
+  'en:celery': 'sellerie', 'en:mustard': 'senf', 'en:sesame-seeds': 'sesam',
+  'en:sulphur-dioxide-and-sulphites': 'sulfite', 'en:lupin': 'lupine'
+};
+const ANIMAL_ALLERGENS = ['milch', 'ei', 'fisch', 'krebstiere', 'weichtiere'];
+const ALLERGEN_INFO = Object.fromEntries(RULES.ALLERGENS.map(([id, group, name]) => [id, { group, name }]));
+
+/**
+ * Alle Allergene und Spuren eines Produkts: Angaben der Datenbank plus das, was im
+ * Zutatentext steht – Nüsse und Getreide einzeln. Ergebnis: Kürzel wie „haselnuss“, „milch“.
+ */
+function allergenInfo(p) {
+  const text = [ingredientsText(p)].join(' ');
+  const own = RULES.allergens(text);
+  const fromTags = (tags) => (tags || []).flatMap((t) => t.split(/\s+(?=[a-z]{2}:)/)).flatMap((t) => {
+    const clean = 'en:' + t.replace(/^([a-z]{2}:\s*)+/i, '').trim().toLowerCase();
+    if (ALLERGEN_TAGS[clean]) return [ALLERGEN_TAGS[clean]];
+    const found = RULES.allergens(clean.slice(3).replace(/-/g, ' '));
+    return [...found.contains, ...found.traces];
+  });
+  const merge = (a, b) => {
+    const all = [...new Set([...a, ...b])];
+    // „Schalenfrüchte“ entfällt, sobald die Nuss beim Namen genannt ist (ebenso Gluten)
+    return all.filter((id) => !((id === 'nuesse' || id === 'gluten') && all.some((x) => x !== id && ALLERGEN_INFO[x].group === id)));
+  };
+  // Oft landen Spuren im Feld „Allergene“. Steht es im Text nur als Spur, ist es eine Spur.
+  const onlyTrace = (id) => own.traces.includes(id) || own.traces.some((x) => ALLERGEN_INFO[x].group === ALLERGEN_INFO[id].group);
+  const contains = merge(own.contains, fromTags(p.allergens_tags).filter((id) => !onlyTrace(id)));
+  const groups = new Set(contains.map((id) => ALLERGEN_INFO[id].group));
+  const traces = merge(own.traces, fromTags(p.traces_tags))
+    .filter((id) => !contains.includes(id) && !(ALLERGEN_INFO[id].group === id && groups.has(id) && id !== 'nuesse'));
+  return { contains, traces, known: !!text || contains.length > 0 || traces.length > 0 };
 }

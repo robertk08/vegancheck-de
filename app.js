@@ -1,4 +1,5 @@
 /* VeganCheck – Barcode scannen, sofort sehen: vegan, vegetarisch oder keins von beidem.
+   Zuerst antwortet die eingebaute Datenbank (db.js), das Netz frischt nur auf.
    Daten: Open Food Facts & Schwesterprojekte (ODbL), USDA FoodData Central.
    Läuft vollständig im Browser; Verlauf und Zwischenspeicher bleiben auf dem Gerät. */
 'use strict';
@@ -12,7 +13,8 @@ const FIELDS = [
   'ingredients_text_de', 'ingredients_text',
   'nutriments', 'allergens_tags', 'traces_tags',
   'nutriscore_grade', 'nova_group', 'categories_tags', 'categories_hierarchy',
-  'image_ingredients_url', 'generic_name', 'generic_name_de'
+  'image_ingredients_url', 'generic_name', 'generic_name_de',
+  'additives_tags', 'stores', 'origins', 'manufacturing_places', 'ecoscore_grade', 'serving_size', 'last_modified_t'
 ].join(',');
 const LIST_FIELDS = 'code,product_name,product_name_de,brands,quantity,image_front_small_url,labels_tags,ingredients_analysis_tags';
 
@@ -27,51 +29,66 @@ const OTHER_SOURCES = [
 // DEMO_KEY ist stark limitiert – eigener kostenloser Schlüssel: https://fdc.nal.usda.gov/api-key-signup
 const USDA_KEY = 'DEMO_KEY';
 // Ältere Suche von Open Food Facts; die Server lehnen unter Last oft ab, daher mehrere.
-const SEARCH_HOSTS = ['https://world.openfoodfacts.org', 'https://de.openfoodfacts.org', 'https://fr.openfoodfacts.org',
-  'https://uk.openfoodfacts.org', 'https://at.openfoodfacts.org', 'https://ch.openfoodfacts.org'];
+const SEARCH_HOSTS = ['https://world.openfoodfacts.org', 'https://de.openfoodfacts.org'];
 
 const HISTORY_KEY = 'vc.history.v2';
-const CACHE_KEY = 'vc.products.v5';
+const CACHE_KEY = 'vc.p6.';
 const CACHE_TTL = 7 * 24 * 3600 * 1000;
 const HISTORY_MAX = 300;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const timeout = (ms) => (AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);
 
-function cacheRead(code) {
-  try {
-    const hit = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}')[code];
-    if (hit && Date.now() - hit.t < CACHE_TTL) return hit.p;
-  } catch (_) {}
-  return null;
-}
+/* Zwischenspeicher: ein Schlüssel je Produkt, damit ein Lesezugriff nicht alles entpackt.
+   Abgelaufenes bleibt liegen – offline ist es besser als nichts. */
+const CACHE_MAX = 400;
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (_) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (_) { return false; } },
+  del(k) { try { localStorage.removeItem(k); } catch (_) {} }
+};
+function cacheEntry(code) { return store.get(CACHE_KEY + code); }
+function cacheRead(code) { const e = cacheEntry(code); return e && e.p; }
 function cacheWrite(code, product) {
-  try {
-    const all = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
-    all[code] = { t: Date.now(), p: product };
-    const keys = Object.keys(all);
-    if (keys.length > 150) keys.sort((a, b) => all[a].t - all[b].t).slice(0, keys.length - 150).forEach((k) => delete all[k]);
-    localStorage.setItem(CACHE_KEY, JSON.stringify(all));
-  } catch (_) {}
+  const codes = (store.get(CACHE_KEY) || []).filter((c) => c !== code);
+  codes.push(code);
+  while (codes.length > CACHE_MAX) store.del(CACHE_KEY + codes.shift());
+  // Speicher voll? Älteste Hälfte räumen und noch einmal versuchen
+  if (!store.set(CACHE_KEY + code, { t: Date.now(), p: product })) {
+    codes.splice(0, codes.length >> 1).forEach((c) => store.del(CACHE_KEY + c));
+    store.set(CACHE_KEY + code, { t: Date.now(), p: product });
+  }
+  store.set(CACHE_KEY, codes);
 }
+
+/** Langsames oder teures Netz: nichts ungefragt nachladen. */
+const slowNet = () => { const c = navigator.connection; return !!c && (c.saveData || /2g/.test(c.effectiveType || '')); };
 
 class Busy extends Error {}
 
-/** Eine Open-*-Facts-Quelle. Bei Überlastung (429/5xx/Netz) sofort über den zweiten Host, dann mit kurzer Pause. */
+/** Eine Open-*-Facts-Quelle. Antwortet der erste Server nicht zügig, fragt der zweite schon parallel. */
 async function offLookup(source, code) {
-  const waits = [0, 0, 500, 1400];
-  for (let i = 0; i < waits.length; i++) {
-    if (waits[i]) await sleep(waits[i]);
-    const host = source.hosts[i % source.hosts.length];
+  const ask = async (host, ms) => {
+    const res = await fetch(`${host}/api/v2/product/${code}.json?lc=de&cc=de&fields=${FIELDS}`, { signal: timeout(ms) });
+    if (res.status === 404) return false;
+    if (!res.ok) throw new Busy(source.name);
+    const data = await res.json();
+    if (!data || data.status === 0 || !data.product) return false;
+    return Object.assign(data.product, { code: data.product.code || code, _source: source.name, _site: source.site });
+  };
+  const [one, two = one] = source.hosts;
+  for (const wait of [0, 600, 1600]) {
+    if (wait) await sleep(wait);
+    if (navigator.onLine === false) break;
     try {
-      const res = await fetch(`${host}/api/v2/product/${code}.json?lc=de&cc=de&fields=${FIELDS}`, { signal: timeout(i < 2 ? 5000 : 8000) });
-      if (res.status === 404) return null;
-      if (res.status === 429 || res.status >= 500) continue;
-      if (!res.ok) return null;
-      const data = await res.json();
-      if (!data || data.status === 0 || !data.product) return null;
-      return Object.assign(data.product, { code: data.product.code || code, _source: source.name, _site: source.site });
-    } catch (_) { /* Netz oder Zeitüberschreitung: nächster Versuch */ }
+      let answered = false;
+      const first = ask(one, 9000).then((r) => { answered = true; return r; });
+      const second = (async () => {
+        await Promise.race([first.catch(() => {}), sleep(1500)]);
+        return answered ? first : ask(two, 9000);
+      })();
+      return (await Promise.any([first, second])) || null;
+    } catch (_) { /* beide überlastet: kurz warten */ }
   }
   throw new Busy(source.name);
 }
@@ -116,56 +133,88 @@ function firstFound(promises) {
 
 const inflight = new Map();
 
-/** Produkt zu einem Barcode – erst Cache, dann Open Food Facts, dann alle anderen Quellen gleichzeitig. */
+/** Alle Quellen im Netz: erst Open Food Facts, dann alle anderen gleichzeitig. */
+async function fetchOnline(code) {
+  let busy = false;
+  try {
+    const p = await offLookup(FOOD, code);
+    if (p) return p;
+  } catch (_) { busy = true; }
+  const more = [
+    ...variants(code).slice(1).map((c) => offLookup(FOOD, c)),
+    ...OTHER_SOURCES.map((s) => offLookup(s, code)),
+    usdaLookup(code)
+  ];
+  try {
+    const p = await firstFound(more);
+    if (p || !busy) return p;
+  } catch (_) { /* alles überlastet */ }
+  throw new Busy('offline');
+}
+
+/** Produkt zu einem Barcode: Zwischenspeicher, eingebaute Datenbank, dann das Netz. */
 function fetchProduct(code) {
   const cached = cacheRead(code);
   if (cached) return Promise.resolve(cached);
   if (inflight.has(code)) return inflight.get(code);
-
   const job = (async () => {
-    let busy = false;
-    try {
-      const p = await offLookup(FOOD, code);
-      if (p) return p;
-    } catch (_) { busy = true; }
-
-    const more = [
-      ...variants(code).slice(1).map((c) => offLookup(FOOD, c)),
-      ...OTHER_SOURCES.map((s) => offLookup(s, code)),
-      usdaLookup(code)
-    ];
-    try {
-      const p = await firstFound(more);
-      if (p || !busy) return p;
-    } catch (_) { /* alles überlastet */ }
-    throw new Busy('offline');
+    const local = DB.product(code).catch(() => { throw new Busy('Paket'); });
+    // Lädt das Paket langsam, darf das Netz gleichzeitig loslaufen – der Schnellere gewinnt.
+    const quick = await Promise.race([local.then((p) => ({ p }), () => ({ p: null })), sleep(2500)]);
+    if (quick && quick.p) return quick.p;
+    if (quick) return fetchOnline(code);
+    const online = fetchOnline(code), must = (p) => { if (!p) throw new Busy('leer'); return p; };
+    return Promise.any([local.then(must), online.then(must)]).catch(() => online);
   })();
-
   inflight.set(code, job);
-  job.then((p) => { if (p) cacheWrite(code, p); }, () => {}).finally(() => inflight.delete(code));
+  job.then((p) => { if (p && !p._db) cacheWrite(code, p); }, () => {}).finally(() => inflight.delete(code));
   return job;
 }
 
-/** Produktsuche: Server der Reihe nach, bis einer antwortet. */
-const searchCache = new Map();
-async function searchProducts(terms, tags = [], size = 24, signal) {
-  const key = JSON.stringify([terms, tags, size]);
-  if (searchCache.has(key)) return searchCache.get(key);
-  let qs = `?action=process&json=1&page_size=${size}&sort_by=unique_scans_n&fields=${LIST_FIELDS}`;
-  if (terms) qs += `&search_simple=1&search_terms=${encodeURIComponent(terms)}`;
-  tags.forEach(([type, value], i) => { qs += `&tagtype_${i}=${type}&tag_contains_${i}=contains&tag_${i}=${encodeURIComponent(value)}`; });
+/** Leise auffrischen: höchstens einmal am Tag je Produkt, nie im Sparmodus. Liefert nur echte Änderungen. */
+const refreshed = new Set();
+async function refresh(code, shown) {
+  const entry = cacheEntry(code);
+  if (shown._generic || refreshed.has(code) || slowNet() || navigator.onLine === false || (entry && Date.now() - entry.t < CACHE_TTL)) return null;
+  if (shown._source && shown._source !== FOOD.name) return null;
+  refreshed.add(code);
+  const fresh = await offLookup(FOOD, code);
+  if (!fresh) return null;
+  const p = mergeProducts(fresh, await DB.product(code).catch(() => null));
+  for (const k of ['_ocr', '_ocrTried']) if (shown[k] && !ingredientsText(p)) p[k] = shown[k];
+  cacheWrite(code, p);
+  return signature(p) !== signature(shown) ? p : null;
+}
+/** Prüfziffer von EAN-8/13, UPC-A und GTIN-14 – fängt Lesefehler der Kamera ab. */
+function validCode(code) {
+  if (![8, 12, 13, 14].includes(code.length)) return false;
+  const d = [...code].reverse().map(Number);
+  return (10 - d.slice(1).reduce((s, x, i) => s + x * (i % 2 ? 1 : 3), 0) % 10) % 10 === d[0];
+}
 
-  for (const [i, host] of SEARCH_HOSTS.entries()) {
-    if (signal && signal.aborted) throw new DOMException('abgebrochen', 'AbortError');
+/** Suche im Netz: der schnelle Suchdienst, sonst die alte Suche über mehrere Server. */
+const searchCache = new Map();
+async function searchOnline(terms, signal) {
+  if (searchCache.has(terms)) return searchCache.get(terms);
+  const words = terms.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !/^(and|or|not)$/.test(w));
+  if (!words.length) return [];
+  const get = async (url, ms, pick) => {
+    const ctl = new AbortController(), stop = () => ctl.abort(), timer = setTimeout(stop, ms);
+    if (signal) signal.addEventListener('abort', stop, { once: true });
     try {
-      const res = await fetch(`${host}/cgi/search.pl${qs}`, { signal: signal || timeout(6000) });
-      if (res.ok) {
-        const list = (await res.json()).products || [];
-        searchCache.set(key, list);
-        return list;
-      }
-    } catch (err) { if (err.name === 'AbortError' && signal && signal.aborted) throw err; }
-    await sleep(i < 2 ? 150 : 400);
+      const res = await fetch(url, { signal: ctl.signal });
+      if (!res.ok) throw new Busy('Suche');
+      return pick(await res.json()) || [];
+    } finally { clearTimeout(timer); }
+  };
+  const tries = [
+    () => get(`https://search.openfoodfacts.org/search?q=${encodeURIComponent(words.join(' AND ') + ' AND countries:"en:germany"')}&page_size=24&langs=de&sort_by=-unique_scans_n&fields=${LIST_FIELDS},labels`, 6000,
+      (d) => (d.hits || []).map((h) => Object.assign(h, { labels_tags: h.labels, brands: [].concat(h.brands || []).map((b) => b.replace(/^[a-z]{2}:/, '')).join(', ') }))),
+    ...SEARCH_HOSTS.slice(0, 2).map((host) => () => get(`${host}/cgi/search.pl?action=process&json=1&page_size=24&sort_by=unique_scans_n&fields=${LIST_FIELDS}&search_simple=1&search_terms=${encodeURIComponent(terms)}&tagtype_0=countries&tag_contains_0=contains&tag_0=en:germany`, 6000, (d) => d.products))
+  ];
+  for (const t of tries) {
+    if (signal && signal.aborted) throw new DOMException('abgebrochen', 'AbortError');
+    try { const list = await t(); searchCache.set(terms, list); return list; } catch (_) { /* nächster Server */ }
   }
   throw new Busy('Suche');
 }
@@ -203,6 +252,7 @@ const $ = (s, root = document) => root.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
   (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const NUM = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
+const NUM2 = new Intl.NumberFormat('de-DE', { maximumSignificantDigits: 2 });
 const REL = new Intl.RelativeTimeFormat('de-DE', { numeric: 'auto' });
 const DATE = new Intl.DateTimeFormat('de-DE', { day: 'numeric', month: 'short' });
 
@@ -216,6 +266,8 @@ function when(t) {
 }
 
 const PH = '<svg viewBox="0 0 24 24"><path d="M6 8h12l-1 11H7z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>';
+/** In Listen reicht das kleinste Foto – ein Drittel der Daten. */
+const smaller = (url) => String(url).replace(/\.200\.jpg$/, '.100.jpg');
 const thumb = (url, cls = 'thumb') => url
   ? `<img class="${cls}" src="${esc(url)}" alt="" loading="lazy" decoding="async">`
   : `<span class="${cls} thumb-ph">${PH}</span>`;
@@ -239,7 +291,7 @@ const SHORT = { vegan: 'Vegan', likely: 'Wahrscheinlich vegan', vegetarian: 'Veg
 function productRow(p, v, withTime = false) {
   const verdict = VERDICTS[v] || VERDICTS.unknown;
   return `<li><button type="button" class="row" data-code="${esc(p.code)}">
-    ${thumb(p.image_front_small_url || p.img)}
+    ${thumb(smaller(p.image_front_small_url || p.img || ''))}
     <span class="row-text"><span>${p.fav ? '<span class="star">★</span> ' : ''}${esc(p.name || productTitle(p))}</span>
       <small><span class="t-${v}">${esc(SHORT[v] || verdict.title)}</span>${p.brands || p.brand ? ' · ' + esc((p.brands || p.brand).split(',')[0]) : ''}${p.t && withTime ? ' · ' + esc(when(p.t)) : ''}</small></span>
     <span class="chev"></span>
@@ -355,51 +407,47 @@ sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); }
 
 /* ============================================================== Ergebnis */
 
-const ALLERGENS = {
-  'en:milk': 'Milch', 'en:eggs': 'Ei', 'en:gluten': 'Gluten', 'en:nuts': 'Schalenfrüchte',
-  'en:peanuts': 'Erdnüsse', 'en:soybeans': 'Soja', 'en:fish': 'Fisch', 'en:crustaceans': 'Krebstiere',
-  'en:molluscs': 'Weichtiere', 'en:celery': 'Sellerie', 'en:mustard': 'Senf',
-  'en:sesame-seeds': 'Sesam', 'en:sulphur-dioxide-and-sulphites': 'Sulfite', 'en:lupin': 'Lupine'
-};
-function allergenNames(tags) {
-  // Manche Einträge bündeln mehrere Tags in einem: „en:en:milk en:nuts en:soybeans“
-  const split = (tags || []).flatMap((t) => t.split(/[\s,]+/)).filter((t) => /[a-z]{3,}/i.test(t));
-  const out = split.map((t) => {
-    const clean = 'en:' + t.replace(/^([a-z]{2}:\s*)+/i, '').trim();
-    return ALLERGENS[clean] || clean.slice(3).replace(/-/g, ' ');
-  }).filter(Boolean).map((n) => n.charAt(0).toUpperCase() + n.slice(1));
-  return [...new Set(out)];
+/** Zutatentext mit hervorgehobenen Tierzutaten und Allergenen. */
+const ingredientMarkup = (text) => RULES.mark(text).map(({ t, mark }) =>
+  (mark ? `<b${mark === 'allergen' ? '' : ` class="t-${mark === 'no' ? 'no' : 'vegetarian'}"`}>${esc(t)}</b>` : esc(t))).join('');
+
+const kv = (k, v, cls = '') => `<li><div class="static kv${cls}"><span class="k">${esc(k)}</span><span class="v">${v}</span></div></li>`;
+const amount = (v, unit) => `${(v < 1 ? NUM2 : NUM).format(v)}${unit ? ' ' + unit : ''}`;
+
+/** Eine Zeile, immer sichtbar: Was steckt drin, was könnte in Spuren drin sein? Nie „frei von“. */
+function allergenMarkup(p) {
+  const a = allergenSummary(p);
+  const none = a.known ? 'Keine angegeben' : 'Keine Angaben';
+  return `<ul class="list allergens">
+    ${kv('Allergene', a.contains.length ? `<b>${esc(a.contains.join(', '))}</b>` : none)}
+    ${kv('Spuren', a.traces.length ? esc(a.traces.join(', ')) : none)}</ul>`;
 }
 
-const NUTRIENTS = [
-  ['energy-kcal', 'Energie', 'kcal'], ['fat', 'Fett', 'g'], ['saturated-fat', 'davon gesättigte Fettsäuren', 'g'],
-  ['carbohydrates', 'Kohlenhydrate', 'g'], ['sugars', 'davon Zucker', 'g'], ['fiber', 'Ballaststoffe', 'g'],
-  ['proteins', 'Eiweiß', 'g'], ['salt', 'Salz', 'g']
-];
-
 function detailsMarkup(p) {
-  const n = p.nutriments || {};
-  const rows = NUTRIENTS.filter(([k]) => typeof n[k + '_100g'] === 'number');
-  const al = allergenNames(p.allergens_tags);
-  const tr = allergenNames(p.traces_tags).filter((t) => !al.includes(t));
-  const ns = (p.nutriscore_grade || '').toLowerCase();
+  const { main, more, per, unit } = nutritionRows(p);
+  const ns = (p.nutriscore_grade || '').toLowerCase(), es = (p.ecoscore_grade || '').toLowerCase();
   const scores = [
     /^[a-e]$/.test(ns) ? `<span class="score ns-${ns}">Nutri-Score <b>${ns.toUpperCase()}</b></span>` : '',
-    p.nova_group ? `<span class="score">NOVA <b>${esc(p.nova_group)}</b></span>` : ''
+    /^([a-f]|a-plus)$/.test(es) ? `<span class="score ns-${es[0] === 'f' ? 'e' : es[0]}">Umwelt <b>${es === 'a-plus' ? 'A+' : es.toUpperCase()}</b></span>` : '',
+    NOVA_TEXT[p.nova_group] ? `<span class="score">${NOVA_TEXT[p.nova_group]}</span>` : '',
+    ...labelNames(p).slice(0, 10).map((l) => `<span class="score">${esc(l)}</span>`)
   ].join('');
-  const text = ingredientsText(p);
-  if (!rows.length && !al.length && !tr.length && !scores && !text) return '';
+  const text = ingredientsText(p), additives = additiveList(p), about = facts(p);
+  if (!main.length && !scores && !text && !about.length) return '';
+  const title = text ? 'Zutaten, Nährwerte & mehr' : main.length ? 'Nährwerte & mehr' : 'Mehr zum Produkt';
 
   return `<details class="disclosure">
-    <summary class="row"><span class="row-text"><span>Zutaten, Allergene & Nährwerte</span></span><span class="chev"></span></summary>
+    <summary class="row"><span class="row-text"><span>${title}</span></span><span class="chev"></span></summary>
     ${scores ? `<div class="chips-row divided">${scores}</div>` : ''}
-    ${al.length || tr.length ? `<ul class="list">
-      ${al.length ? `<li><div class="static kv"><span class="k">Allergene</span><span class="v">${esc(al.join(', '))}</span></div></li>` : ''}
-      ${tr.length ? `<li><div class="static kv"><span class="k">Spuren</span><span class="v">${esc(tr.join(', '))}</span></div></li>` : ''}
-    </ul>` : ''}
-    ${text ? `<div class="sub-head">Zutaten</div><p class="prose">${esc(text)}</p>` : ''}
-    ${rows.length ? `<div class="sub-head">Nährwerte je 100 g</div><ul class="list">${rows.map(([k, name, unit]) => `
-      <li><div class="static kv${name.startsWith('davon') ? ' sub' : ''}"><span class="k">${esc(name)}</span><span class="v">${NUM.format(n[k + '_100g'])} ${unit}</span></div></li>`).join('')}</ul>` : ''}
+    ${text ? `<div class="sub-head">Zutaten</div><p class="prose">${ingredientMarkup(text)}</p>` : ''}
+    ${additives.length ? `<div class="sub-head">Zusatzstoffe</div><ul class="list">${additives.map((a) =>
+      kv(a.code, `${esc(a.name)}${a.level === 'no' || a.level === 'veg' ? ` · <span class="t-${a.level === 'no' ? 'no' : 'vegetarian'}">tierisch</span>` : ''}`)).join('')}</ul>` : ''}
+    ${main.length ? `<div class="sub-head">Nährwerte je 100 ${unit}${per ? ` · je Portion (${NUM.format(per.amount)} ${per.unit})` : ''}</div><ul class="list">${main.map((r) =>
+      kv(r.name, `${r.light ? `<i class="light l-${r.light}" title="${{ low: 'wenig', mid: 'mittel', high: 'viel' }[r.light]}"></i>` : ''}${amount(r.value, r.unit)}${r.portion !== null ? ` <small>· ${amount(r.portion, r.unit)}</small>` : ''}`,
+        r.name.startsWith('davon') ? ' sub' : '')).join('')}</ul>` : ''}
+    ${more.length ? `<details class="more"><summary class="row"><span class="row-text"><span>Vitamine, Mineralstoffe & Fettsäuren</span></span><span class="chev"></span></summary><ul class="list">${more.map((r) =>
+      kv(r.name, `${amount(r.value, r.unit)}${r.percent !== null && r.percent !== undefined ? ` <small>· ${r.percent} % Tagesbedarf</small>` : ''}`)).join('')}</ul></details>` : ''}
+    ${about.length ? `<div class="sub-head">Produkt</div><ul class="list">${about.map(([k, v]) => kv(k, esc(v))).join('')}</ul>` : ''}
   </details>`;
 }
 
@@ -413,50 +461,64 @@ function productView(code) {
   return {
     title: '',
     render(body, view) {
+      const top = () => stack[stack.length - 1] === view;
+      const show = (p) => {
+        renderProduct(body, view, code, p);
+        // Schon angezeigt – jetzt leise nachsehen, ob es Neueres gibt
+        refresh(code, p).then((fresh) => { if (fresh && top()) renderProduct(body, view, code, fresh, true); }, () => {});
+      };
       const cached = cacheRead(code);
-      if (cached) { renderProduct(body, view, code, cached); return; }
-      skeleton(body);
+      if (cached) { show(cached); return; }
+      // Aus der eingebauten Datenbank meist in Millisekunden: Platzhalter nur, wenn es dauert
+      const wait = setTimeout(() => { if (top()) skeleton(body); }, 120);
       fetchProduct(code).then((p) => {
-        if (stack[stack.length - 1] !== view) return;      // inzwischen weiter navigiert
-        if (p) renderProduct(body, view, code, p);
-        else renderNotFound(body, code);
+        clearTimeout(wait);
+        if (!top()) return;                                // inzwischen weiter navigiert
+        if (p) show(p); else renderNotFound(body, code);
       }, () => {
-        if (stack[stack.length - 1] !== view) return;
+        clearTimeout(wait);
+        if (!top()) return;
+        view.offline = true;
         body.innerHTML = heroMarkup(VERDICTS.unknown, 'Keine Verbindung',
-          'Die Datenbank antwortet gerade nicht.', `<div><button class="btn" type="button" data-retry="${esc(code)}">Erneut versuchen</button></div>`);
+          'Geht automatisch weiter, sobald wieder Netz da ist.', `<div><button class="btn" type="button" data-retry="${esc(code)}">Erneut versuchen</button></div>`);
       });
     }
   };
 }
 
-function renderProduct(body, view, code, p) {
+function renderProduct(body, view, code, p, quiet = false) {
+  const open = quiet ? [...body.querySelectorAll('details')].map((d) => d.open) : [], scroll = body.scrollTop;
+  view.offline = false;
   const { verdict, reasons, veganLabel } = assess(p);
   const meta = [p.brands && p.brands.split(',')[0], p.quantity].filter(Boolean).join(' · ');
   const sourceNote = p._source && p._source !== 'Open Food Facts' ? `<br><small>Quelle: ${esc(p._source)}</small>` : '';
   $('#sheet-title').textContent = productTitle(p);
-  haptic(verdict.key === 'vegan' || verdict.key === 'likely' ? 15 : [20, 60, 20]);
+  if (!quiet) haptic(verdict.key === 'vegan' || verdict.key === 'likely' ? 15 : [20, 60, 20]);
 
   body.innerHTML = `
     ${heroMarkup(verdict, verdict.title, esc(verdict.sub), veganLabel ? `<div><span class="seal">${ICON.seal}Vegan-Siegel</span></div>` : '')}
     <div class="product-card anim">
       <div class="product-head">${thumb(p.image_front_small_url || p.image_front_url)}
-        <div><div class="name">${esc(productTitle(p))}</div><div class="meta">${esc(meta || 'Barcode ' + code)}${sourceNote}</div></div>
+        <div><div class="name">${esc(productTitle(p))}</div><div class="meta">${esc(meta || (p._generic ? 'Lebensmittel allgemein' : 'Barcode ' + code))}${sourceNote}</div></div>
       </div>
       ${reasons.length ? `<ul class="reasons">${reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+      ${allergenMarkup(p)}
     </div>
     ${verdict.key === 'unknown' ? `<div class="btn-col">${photoButton('Zutatenliste fotografieren und prüfen')}</div><div id="photo-result"></div>` : ''}
     <div class="actions">
       <button type="button" class="action" data-fav="${esc(code)}" aria-pressed="${isFav(code)}">${ICON.star}<span>${isFav(code) ? 'Gemerkt' : 'Merken'}</span></button>
       <button type="button" class="action" data-share="${esc(code)}">${ICON.share}<span>Teilen</span></button>
-      <a class="action" href="${esc(p._site || 'https://de.openfoodfacts.org')}${p._source === 'USDA FoodData Central' ? '' : '/produkt/' + encodeURIComponent(code)}" target="_blank" rel="noopener">${ICON.edit}<span>${p._source === 'USDA FoodData Central' ? 'Quelle' : 'Korrigieren'}</span></a>
+      ${p._generic ? '' : `<a class="action" href="${esc(p._site || 'https://de.openfoodfacts.org')}${p._source === 'USDA FoodData Central' ? '' : '/produkt/' + encodeURIComponent(code)}" target="_blank" rel="noopener">${ICON.edit}<span>${p._source === 'USDA FoodData Central' ? 'Quelle' : 'Korrigieren'}</span></a>`}
     </div>
     ${detailsMarkup(p)}
     <section id="alts-wrap" hidden><span class="section-title">Vegane Alternativen</span><div class="alts" id="alts"></div></section>
     <p class="footnote">Ohne Gewähr – Rezepturen ändern sich. Im Zweifel die Verpackung lesen.</p>`;
 
+  if (quiet) { body.querySelectorAll('details').forEach((d, i) => { d.open = !!open[i]; }); body.scrollTop = scroll; body.querySelectorAll('.anim').forEach((e) => e.classList.remove('anim')); }
   addHistory(code, p, verdict.key);
   view.product = p;
-  if (!ingredientsText(p) && !(p.ingredients || []).length && p.image_ingredients_url && !p._ocrTried) readPhoto(code, p, view);
+  if (p._generic) { if (verdict.key !== 'vegan' && verdict.key !== 'likely') loadAlternatives(p, view); return; }
+  if (!slowNet() && !ingredientsText(p) && !(p.ingredients || []).length && p.image_ingredients_url && !p._ocrTried) readPhoto(code, p, view);
   else if (verdict.key === 'unknown' && !p._similar && !p._similarTried) askSimilar(code, p, view);
   if (verdict.key !== 'vegan' && verdict.key !== 'likely') loadAlternatives(p, view);
 }
@@ -493,18 +555,11 @@ async function askSimilar(code, p, view) {
   const words = productTitle(p).toLowerCase().split(/[^\p{L}]+/u).filter((w) => w.length >= 3 && !stop.has(w)).slice(0, 3);
   if (!words.length) return;
   try {
-    const hits = await searchProducts(words.join(' '), [['countries', 'en:germany']], 20);
-    const rated = hits.filter((x) => x.code !== p.code).map(quickVerdict).filter((v) => v !== 'unknown')
-      .map((v) => (v === 'likely' ? 'vegan' : v));
-    if (rated.length < 3) return;
-    const counts = {};
-    rated.forEach((v) => { counts[v] = (counts[v] || 0) + 1; });
-    const [key, n] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-    if (n / rated.length < 0.75) return;
-    p._similar = { key, count: n, total: rated.length };
-    cacheWrite(code, p);
-    if (stack[stack.length - 1] === view) renderProduct(sheetBody, view, code, p);
-  } catch (_) { /* Suche überlastet – bleibt „Unklar“ */ }
+    const hint = await DB.similar(p, words);
+    if (!hint) return;
+    p._similar = hint;
+    if (stack[stack.length - 1] === view) renderProduct(sheetBody, view, code, p, true);
+  } catch (_) { /* Verzeichnis nicht ladbar – bleibt „Unklar“ */ }
 }
 
 /** Sieht der Text nach einer Zutatenliste aus – oder nach Kauderwelsch aus einer fremden Schrift? */
@@ -529,12 +584,8 @@ function cleanOcr(raw) {
 }
 
 async function loadAlternatives(p, view) {
-  const cats = (p.categories_hierarchy || p.categories_tags || []).filter((c) => c.startsWith('en:'));
-  const cat = cats[cats.length - 1];
-  if (!cat) return;
   try {
-    const items = (await searchProducts('', [['labels', 'en:vegan'], ['categories', cat]], 12))
-      .filter((x) => x.code !== p.code).slice(0, 8);
+    const items = await DB.alternatives(p);
     if (!items.length || stack[stack.length - 1] !== view) return;
     $('#alts').innerHTML = items.map((x) => `
       <button type="button" class="alt" data-code="${esc(x.code)}">
@@ -673,7 +724,8 @@ function renderIngredientResult(text, target) {
       <h3>${esc(v.title)}</h3><p class="sub">${hits.length ? hits.length + ' auffällige Zutat' + (hits.length > 1 ? 'en' : '') : 'Keine tierischen Zutaten gefunden'}</p></div>
     ${hits.length ? `<ul class="list" style="margin-top:16px">${hits.map((h) => `
       <li><div class="static"><span class="dot d-${LEVEL_DOT[h.level]}"></span>
-        <span class="row-text"><span>${esc(h.text)}</span><small>${esc(h.note)}</small></span></div></li>`).join('')}</ul>` : ''}`;
+        <span class="row-text"><span>${esc(h.text)}</span><small>${esc(h.note)}</small></span></div></li>`).join('')}</ul>` : ''}
+    <div class="product-card" style="margin-top:16px">${allergenMarkup({ ingredients_text_de: text })}</div>`;
 }
 
 function infoView() {
@@ -689,8 +741,12 @@ function infoView() {
             }[k]}</small></span></div></li>`).join('')}
         </ul></section>
         <section><span class="section-title">Daten</span><ul class="list"><li><p class="prose" style="color:var(--label)">
-          Open Food Facts, Open Beauty Facts, Open Pet Food Facts, Open Products Facts (ODbL) und USDA FoodData Central.
-          Fehlt eine Analyse, prüft VeganCheck den Zutatentext selbst.</p></li></ul></section>
+          Über 460.000 Produkte sind eingebaut (Stand ${DB_VERSION.replace(/(\d{4})(\d\d)(\d\d).*/, '$3.$2.$1')}) und werden bei Verbindung aufgefrischt.
+          Open Food Facts, Open Beauty Facts, Open Pet Food Facts, Open Products Facts (ODbL), USDA FoodData Central.
+          Grundnahrungsmittel: Max Rubner-Institut (2025), Bundeslebensmittelschlüssel 4.0 (CC BY 4.0, gekürzt und eingestuft).</p></li></ul></section>
+        <section><span class="section-title">Allergene</span><ul class="list"><li><p class="prose">
+          Nüsse und Getreide stehen einzeln da. „Keine angegeben“ heißt nicht „frei von“: Manche Einträge sind unvollständig,
+          und Spuren müssen Hersteller nicht nennen.</p></li></ul></section>
         <section><span class="section-title">Hinweise</span><ul class="list"><li><p class="prose">
           Keine Garantie: Rezepturen ändern sich, Einträge können fehlerhaft sein. Im Zweifel die Verpackung lesen – besonders bei Allergien.
           Keine Tracker, keine Cookies. Verlauf und Zwischenspeicher bleiben auf diesem Gerät.</p></li></ul></section>
@@ -749,27 +805,32 @@ function onQuery(immediate) {
   box.innerHTML = localHtml + `<div class="group-head" style="padding-top:${local.length ? 22 : 0}px"><h2>Produkte</h2></div>
     <div id="remote" class="list"><div class="searching"><span class="spinner"></span>Suche …</div></div>`;
 
+  const show = (html) => { const remote = $('#remote'); if (remote) remote.outerHTML = html; };
+  const listHtml = (items) => `<ul class="list thumbs" id="remote">${items.map((p) => productRow(p, p.v || quickVerdict(p))).join('')}</ul>`;
   searchTimer = setTimeout(async () => {
     const ctl = searchCtl = new AbortController();
+    let found = [];
+    // Eingebautes Verzeichnis zuerst: ohne Netz, ohne Wartezeit
+    try { found = await DB.search(value); } catch (_) { /* noch nicht geladen */ }
+    if (ctl !== searchCtl) return;
+    if (found.length) show(listHtml(found));
+    if (found.length >= 8) return;
     try {
-      const items = await searchProducts(value, [['countries', 'en:germany']], 24, ctl.signal);
+      const have = new Set(found.map((p) => DB.canon(p.code)));
+      const items = found.concat((await searchOnline(value, ctl.signal)).filter((p) => !have.has(DB.canon(p.code))));
       if (ctl !== searchCtl) return;
-      const remote = $('#remote');
-      if (!remote) return;
-      remote.outerHTML = items.length
-        ? `<ul class="list thumbs" id="remote">${items.map((p) => productRow(p, quickVerdict(p))).join('')}</ul>`
-        : `<div class="list" id="remote"><div class="empty"><b>Keine Treffer</b>Anders schreiben oder den Barcode scannen.</div></div>`;
+      show(items.length ? listHtml(items) : `<div class="list" id="remote"><div class="empty"><b>Keine Treffer</b>Anders schreiben oder den Barcode scannen.</div></div>`);
     } catch (err) {
-      if (err.name === 'AbortError' || ctl !== searchCtl) return;
-      const remote = $('#remote');
-      if (remote) remote.outerHTML = `<div class="list" id="remote"><div class="empty"><b>Suche überlastet</b>
-        Open Food Facts lässt gerade keine Suche zu. Barcode scannen klappt weiterhin.<br><br>
-        <button type="button" class="btn secondary" data-research>Erneut suchen</button></div></div>`;
+      if (ctl !== searchCtl || found.length) return;
+      show(`<div class="list" id="remote"><div class="empty"><b>Suche nicht erreichbar</b>
+        Barcode scannen klappt weiterhin.<br><br>
+        <button type="button" class="btn secondary" data-research>Erneut suchen</button></div></div>`);
     }
-  }, immediate ? 0 : 450);
+  }, immediate ? 0 : 120);
 }
 
 q.addEventListener('input', () => onQuery(false));
+q.addEventListener('focus', () => DB.search('a', 1).catch(() => {}), { once: true });   // Verzeichnis vorladen
 $('#query-form').addEventListener('submit', (e) => { e.preventDefault(); onQuery(true); });
 $('#btn-clear').addEventListener('click', () => { q.value = ''; onQuery(false); q.focus(); });
 
@@ -883,7 +944,7 @@ let lastHit = { code: '', t: 0 };
 /** Treffer: Ergebnis zeigen, Kamera läuft weiter. Gibt nie „stopp“ zurück. */
 function detected(raw) {
   const code = String(raw || '').replace(/\D/g, '');
-  if (code.length < 8 || code === shownCode) return false;
+  if (code.length < 8 || code === shownCode || !validCode(code)) return false;
   if (code === lastHit.code && Date.now() - lastHit.t < 2500) return false;
   lastHit = { code, t: Date.now() };
   camera.classList.add('hit');
@@ -1002,7 +1063,7 @@ renderRecent();
 
 function route() {
   const code = new URLSearchParams(location.search).get('code');
-  if (code && /^\d{6,14}$/.test(code)) check(code);
+  if (code && /^(\d{6,14}|BLS[A-Z]\d{4,8})$/.test(code)) check(code);
   else if (location.hash === '#history') openSheet(historyView());
   else if (location.hash === '#ingredients') openSheet(ingredientsView());
   else return;
@@ -1010,5 +1071,14 @@ function route() {
 }
 route();
 addEventListener('hashchange', route);
+
+// Netz wieder da: offene Fehlermeldung von selbst auflösen
+addEventListener('online', () => {
+  const view = stack[stack.length - 1];
+  if (view && view.offline) showView(view);
+});
+
+// Alter Zwischenspeicher aus früheren Fassungen
+try { localStorage.removeItem('vc.products.v5'); } catch (_) {}
 
 if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

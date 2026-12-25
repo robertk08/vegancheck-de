@@ -6,7 +6,9 @@ wenigstens **vegetarisch** ist.
 ## Funktionen
 
 - **Scannen** – Barcode per Kamera (jede Ausrichtung, Taschenlampe, Dauerscan) oder Nummer eintippen
-- **Suchen** – Produkte nach Name oder Marke finden, Filter „nur vegan“ / „vegetarisch“
+- **Eingebaute Datenbank** – über 460.000 Produkte und 7.000 Grundnahrungsmittel; ein Scan lädt nur ein Paket von rund 13 KB und geht danach offline
+- **Allergene und Spuren** bei jedem Produkt, Nüsse und Getreide einzeln
+- **Suchen** – nach Name, Marke oder Laden („lidl joghurt“), ohne Wartezeit
 - **Vegane Alternativen** – zu jedem nicht-veganen Produkt passende vegane Produkte derselben Kategorie
 - **Nutri-Score, NOVA, Eco-Score, Allergene und Spuren** auf einen Blick
 - **Verlauf** mit bis zu 300 Einträgen, Favoriten, Filter, Statistik und CSV-Export
@@ -49,11 +51,11 @@ Reine statische Seite, kein Backend, kein Build-Schritt, keine Tracker.
 - **Jede Ausrichtung:** zeilenweise Leser sehen nur ungefähr waagerechte Codes.
   Die Scanschleife legt den Frame deshalb reihum in vier Lagen vor – 0°, 90°, 45°,
   135° – und deckt mit der Toleranz von rund ±20° je Lage den vollen Kreis ab.
-- **Daten:** Open Food Facts API v2 (`lc=de&cc=de`), direkt aus dem Browser.
-  Ergebnisse werden 7 Tage lokal zwischengespeichert.
-- **PWA:** installierbar, App-Hülle funktioniert offline (Produktabfragen brauchen Netz).
-  Der Service Worker geht zuerst ans Netz und nutzt den Cache nur als Rückfall, damit
-  Aktualisierungen sofort ankommen.
+- **Daten:** zuerst die eingebaute Datenbank (`db/`, 4.096 gepackte Pakete), dann leise die
+  Open Food Facts API v2 (`lc=de&cc=de`) für Aktualisierungen. Antwortet ein Server nicht
+  zügig, fragt der zweite parallel.
+- **PWA:** startet immer aus dem Speicher, auch ohne Netz. `sw.js` lädt eine neue Fassung im
+  Hintergrund; sie gilt ab dem nächsten Start.
 - **Privatsphäre:** keine Analyse, keine Cookies, keine Server. Verlauf und Cache liegen
   nur im `localStorage` des Geräts.
 
@@ -61,10 +63,27 @@ Reine statische Seite, kein Backend, kein Build-Schritt, keine Tracker.
 | --- | --- |
 | `index.html` | Seitengerüst |
 | `app.js` | Scanner, Abfrage, Suche, Einstufung, Verlauf |
-| `rules.js` | Lokale Zutatenprüfung und E-Nummern |
+| `rules.js` | Lokale Zutatenprüfung, Allergene und E-Nummern |
+| `verdict.js` | Einstufung |
+| `db.js`, `db/`, `namen.js` | Eingebaute Datenbank (erzeugt) |
+| `details.js` | Nährwerte, Zusatzstoffe, Siegel, Herkunft aufbereiten |
 | `styles.css` | Gestaltung inkl. Dunkelmodus |
 | `sw.js`, `manifest.webmanifest` | PWA und Offline-Hülle |
 | `vendor/` | ZXing (Apache-2.0), lokal eingebunden |
+
+## Vor dem Veröffentlichen
+
+```sh
+node tools/version.mjs        # neue Fassung für den Service Worker – sonst sieht niemand die Änderung
+node tools/export-rules.mjs   # Bewertung für die iOS-App bündeln
+```
+
+## Datenquellen
+
+Open Food Facts, Open Beauty Facts, Open Pet Food Facts (ODbL); die Datenbank unter `db/` ist daraus
+abgeleitet und steht ebenfalls unter der [ODbL](https://opendatacommons.org/licenses/odbl/1-0/).
+Grundnahrungsmittel: Max Rubner-Institut (2025): Bundeslebensmittelschlüssel (BLS), Version 4.0.
+Deutsche Nährstoffdatenbank. Karlsruhe. DOI 10.25826/Data20251217-134202-0 (CC BY 4.0, gekürzt und eingestuft).
 
 ## Lokal starten
 
