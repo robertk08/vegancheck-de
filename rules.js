@@ -155,6 +155,9 @@ const RULES = (() => {
 
   /* Allergene nach Anhang II der Lebensmittelinformationsverordnung, bei Nüssen und Getreide
      einzeln: [Kürzel, Gruppe, Name, Suchmuster]. Muster laufen auf Kleinschreibung. */
+  // „Schalenfrüchte“ in allen Schreibweisen, die in echten Zutatenlisten stehen: getrennt (Schalen - früchte), vertippt oder
+  // vom Foto falsch gelesen (Schalentrüchte, Schaleníruchte, schale früchten). Nicht: Schalenbereich, „Schale durch…“, „Schale richtig“.
+  const SCHALEN = 'schalen ?-? ?fr[uü]e?ch(?!tfl)|schalen ?-? ?obst|schalen ?-? ?\\(?n[uü](?:ss|ß)|(?<![a-zäöüß])scha ?[li1] ?e(?!nbereich|nreich|ntier)[a-zà-ž]{0,4}r[a-zà-ž0\'-]{0,4}ch(?!nitt|schnitt)|(?<![a-zäöüß])schale[a-z]? ?[-.]? ?[fti]?r[a-zà-ž]{1,2}ch(?!tfl|tig|er|es|e )[a-z]';
   const ALLERGENS = [
     ['weizen', 'gluten', 'Weizen', '(?<!buch)weizen|(?<!buch)wheat|\\bblé\\b|froment|grano tenero|semola|seitan|(?<!mais-|reis-|hirse-|mais|reis|hirse)(couscous|bulgur|grieß)|graupen(?= ?\\(weizen)|kamut|emmer|einkorn'],
     ['roggen', 'gluten', 'Roggen', 'roggen|\\brye\\b|seigle|segale'],
@@ -170,7 +173,7 @@ const RULES = (() => {
     ['paranuss', 'nuesse', 'Paranuss', 'para(nuss|nüss)|brazil nut|noix du brésil'],
     ['pistazie', 'nuesse', 'Pistazie', 'pista(z|ch|cch)'],
     ['macadamia', 'nuesse', 'Macadamia', 'ma[ck]adamia'],
-    ['nuesse', 'nuesse', 'Schalenfrüchte', '(schalenfr[üu]cht|(?<![a-zäöüß])(nuss|nüsse|nüssen|nusskern|nussmisch|nussmus|nussstück|nussmark)|tree nuts?|\\bnuts\\b|fruits à coque|frutta a guscio)'],
+    ['nuesse', 'nuesse', 'Schalenfrüchte', '(' + SCHALEN + '|(?<![a-zäöüß])(nuss|nüsse|nüssen|nusskern|nussmisch|nussmus|nussstück|nussmark)|tree nuts?|\\bnuts\\b|fruits à coque|frutta a guscio)'],
     ['erdnuss', 'erdnuss', 'Erdnuss', 'erd(nuss|nüss)|peanut|arachid|cacahu'],
     ['milch', 'milch', 'Milch', '(?<!soja|hafer|mandel|kokos|kokosnuss|reis|erbsen|cashew|dinkel|butter|ohne )milch(?!säure|frei|ner|sauer)|buttermilch|sahne|(?<!eis)rahm|(?<!kakao|shea|erdnuss|mandel|kokos|cashew|nuss|mango|illipe|salz|sal|soja)butter(?!nut|nuss|milch|kürbis|kohl|bohne|salat|keks-?geschmack|scotch)|käse(?!pappel)|quark|joghurt(?!kultur|geschmack)|yoghurt|molke|la[ck]tose(?!frei|-frei| ?free)|[ck]asein|laktalbumin|mascarpone|ricotta|mozzarella|gouda|cheddar|parmesan|parmigiano|grana padano|pecorino|emmentaler|feta(?![a-z])|schmand|crème fraîche|ghee|\\b(skimmed |whole |dry )?milk\\b|\\bcream\\b|\\bcheese\\b|\\bwhey\\b|\\blait\\b|lactosérum|beurre(?! de cacao)|fromage|\\blatte\\b|burro|formaggio|\\bleche\\b'],
     ['ei', 'ei', 'Ei', '(?<![a-zäöüß])ei(er)?(?![a-zäöüß])|vollei|eigelb|eiklar|hühnerei|(?<![a-zäöüß])ei(er)?[- ]?(pulver|weiß|weiss|dotter|likör|nudel|teigwaren)(?!pulver? aus)|flüssigei|trockenei|eipulver|albumin|lysozym|mayonnaise|\\beggs?\\b|\\bœufs?\\b|\\boeufs?\\b|\\buov[ao]\\b|\\bhuevo'],
@@ -340,5 +343,5 @@ const RULES = (() => {
     allergens: ALLERGENS, trace: TRACE
   };
 
-  return { analyze, hasIngredients, plantFood, isFined, isComposite, knownWords, allergens, mark, ALLERGENS, E, data };
+  return { analyze, hasIngredients, plantFood, isFined, isComposite, knownWords, allergens, mark, ALLERGENS, SCHALEN, E, data };
 })();

@@ -5,7 +5,7 @@ var VC = (() => {
   /** Angaben des Händlers sind amtlicher als abgetippte: Sie ersetzen Zutaten und Allergene. */
   function withShop(p, r, code) {
     if (!r) return p;
-    const shop = { dm: 'dm', alnatura: 'Alnatura', rewe: 'REWE-Liste', buenting: 'myTime', suesses: 'sweets-online', edeka: 'Edeka24' }[r.src];
+    const shop = { dm: 'dm', alnatura: 'Alnatura', rewe: 'REWE-Liste', rewe23: 'REWE-Liste', buenting: 'myTime', suesses: 'sweets-online', edeka: 'Edeka24' }[r.src];
     const out = p ? Object.assign({}, p) : { code, product_name_de: r.n, _source: shop, _url: r.url || 'https://github.com/L480/rewe-price-data' };
     const fill = (k, v) => { if (v && !out[k]) out[k] = v; };
     if (!out.product_name) fill('product_name_de', r.n);
