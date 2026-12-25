@@ -224,7 +224,7 @@ const RULES = (() => {
   const traceRx = new RegExp(TRACE);
   /** Trennt „Kann Spuren von … enthalten“ vom Rest → [Zutaten, Spuren], beides klein geschrieben. */
   function splitTraces(text) {
-    let t = ' ' + text.toLowerCase().replace(/[_\u00ad]/g, '').replace(/\s+/g, ' ') + ' ', trace = '';
+    let t = ' ' + text.toLowerCase().replace(/[_\u00ad]/g, '').replace(/\s+/g, ' ').replace(/(schalen|hasel|wal|erd|para|pe[ck]an|cashew|macadamia) ?[-‐‑–] ?(?=fr[uü]cht|n[uü](?:ss|ß)|kern)/g, '$1') + ' ', trace = '';
     for (let m, i = 0; i < 6 && (m = traceRx.exec(t)); i++) {
       const from = m.index;
       const rel = t.slice(from + 4).search(/[.!](?=\s|$|\*)|\*\s?aus |zutaten:/);

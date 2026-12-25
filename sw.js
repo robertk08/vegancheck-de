@@ -2,7 +2,7 @@
    Hintergrund vollständig geladen und gilt ab dem nächsten Start – nie ein Mischmasch aus Alt
    und Neu. VERSION setzt tools/version.mjs aus dem Inhalt der Dateien; ohne neue VERSION
    sehen Besucher keine Änderung. */
-const VERSION = '5fe130a6af';
+const VERSION = '25c06b42c2';
 const SHELL_CACHE = 'vegancheck-' + VERSION, DB_CACHE = 'vegancheck-db', IMG_CACHE = 'vegancheck-bilder', LIB_CACHE = 'vegancheck-ocr';
 const SHELL = [
   './', 'index.html', 'styles.css', 'namen.js', 'rules.js', 'verdict.js', 'db.js', 'details.js', 'app.js',

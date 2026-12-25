@@ -49,6 +49,7 @@ const DB = (() => {
       image_front_small_url: imageURL(code, kind, 'front', r.if, 200),
       image_front_url: imageURL(code, kind, 'front', r.if, 400),
       image_ingredients_url: imageURL(code, kind, 'ingredients', r.ii, 400),
+      _ocr: r.oc || undefined,
       _source: KIND[kind] ? KIND[kind][0] : 'Bundeslebensmittelschlüssel', _site: KIND[kind] ? KIND[kind][1] : 'https://blsdb.de', _db: true
     };
     if (kind === 'g') p._generic = true;

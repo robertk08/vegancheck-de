@@ -5,19 +5,24 @@ var VC = (() => {
   /** Angaben des Händlers sind amtlicher als abgetippte: Sie ersetzen Zutaten und Allergene. */
   function withShop(p, r, code) {
     if (!r) return p;
-    const shop = { dm: 'dm', alnatura: 'Alnatura', rewe: 'REWE-Liste' }[r.src];
+    const shop = { dm: 'dm', alnatura: 'Alnatura', rewe: 'REWE-Liste', buenting: 'myTime', suesses: 'sweets-online', edeka: 'Edeka24' }[r.src];
     const out = p ? Object.assign({}, p) : { code, product_name_de: r.n, _source: shop, _url: r.url || 'https://github.com/L480/rewe-price-data' };
     const fill = (k, v) => { if (v && !out[k]) out[k] = v; };
     if (!out.product_name) fill('product_name_de', r.n);
     if (r.s && !(out.stores || '').toLowerCase().includes(r.s.toLowerCase())) out.stores = [out.stores, r.s].filter(Boolean).join(', ');
     fill('brands', r.b); fill('quantity', r.q); fill('generic_name_de', r.g); fill('manufacturing_places', r.h);
-    if (r.i) {
+    // Über den Namen zugeordnet (r.nz): füllt nur Lücken, ersetzt nichts
+    const use = r.i && !(r.nz && p && (p.ingredients_text_de || p.ingredients_text));
+    // Warnungen, die nur im alten Zutatentext stehen, bleiben als Spur erhalten
+    const old = use && p ? RULES.allergens(ingredientsText(p)) : null;
+    if (use) {
       out.ingredients_text_de = r.i; out.ingredients = []; out.ingredients_analysis_tags = []; out._shop = shop;
       if (r.lm) out.last_modified_t = r.lm * 86400;
     }
     const join = (a, b) => [...new Set([...(a || []), ...(b || [])])];
-    out.allergens_tags = r.d ? r.a || [] : join(out.allergens_tags, r.a);
-    out.traces_tags = join(out.traces_tags, r.t).filter((t) => !out.allergens_tags.includes(t));
+    const loose = r.nz && !use;
+    out.allergens_tags = r.d ? r.a || [] : loose ? out.allergens_tags || [] : join(out.allergens_tags, r.a);
+    out.traces_tags = join(join(out.traces_tags, r.t), [...(loose ? r.a || [] : []), ...(old ? [...old.contains, ...old.traces] : [])]).filter((t) => !out.allergens_tags.includes(t));
     if (r.vg) out.labels_tags = join(out.labels_tags, [r.vg === 2 ? 'en:vegan' : 'en:vegetarian']);
     const m = {};
     (r.m || []).forEach((v, i) => { if (v !== null) m[DB.MAIN[i] + '_100g'] = v; });

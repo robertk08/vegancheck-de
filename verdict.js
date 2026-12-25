@@ -176,7 +176,7 @@ function assess(product) {
       verdict = VERDICTS.likely;
     }
     // Aus einem Foto gelesen: Texterkennung kann Wörter verschlucken – nie mehr als „wahrscheinlich“.
-    if (verdict.key === 'vegan' && product._ocr && !product.ingredients_text) verdict = VERDICTS.likely;
+    if (verdict.key === 'vegan' && fromPhoto(product)) verdict = VERDICTS.likely;
     // Wein & Co.: Klärhilfen stehen nicht in der Zutatenliste
     if ((local.level === 'vegan' || local.level === 'unknown') && RULES.isFined(productTitle(product) + ' ' + (product.categories_tags || []).join(' '))) {
       verdict = Object.assign({}, VERDICTS.unknown, { sub: 'Klärung unbekannt' });
@@ -192,7 +192,7 @@ function assess(product) {
     if (names('no').length) reasons.push('Nicht vegetarisch wegen: ' + names('no').join(', ') + '.');
     if (names('veg').length) reasons.push('Nicht vegan wegen: ' + names('veg').join(', ') + '.');
     if (local.level === 'unknown' && names('maybe').length) reasons.push('Nicht eindeutig: ' + names('maybe').join(', ') + '.');
-    reasons.push(product._ocr && !product.ingredients_text ? 'Aus dem Foto der Zutatenliste gelesen.' : 'Eigene Auswertung des Zutatentexts.');
+    reasons.push(fromPhoto(product) ? 'Aus dem Foto der Zutatenliste gelesen.' : 'Eigene Auswertung des Zutatentexts.');
   } else {
     // vegan 'maybe' oder gar keine Analyse
     const maybe = ingredientsWith(product, 'vegan', 'maybe');
@@ -264,6 +264,11 @@ function assess(product) {
 
 function productTitle(p) {
   return p.product_name_de || p.product_name || 'Unbekanntes Produkt';
+}
+
+/** Zutaten nur aus einem Foto gelesen, kein abgetippter Text da */
+function fromPhoto(product) {
+  return !!product._ocr && !product.ingredients_text && !product.ingredients_text_de;
 }
 
 function ingredientsText(product) {
